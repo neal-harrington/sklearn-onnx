@@ -370,6 +370,7 @@ class OnnxOperator:
             )
 
         self.state = None
+        self._verified_add_to_ = False
         self.domain = domain
         self.kwargs = kwargs
         self.onnx_prefix_name = None
@@ -774,6 +775,13 @@ class OnnxOperator:
         self._verify_add_to_()
 
     def _verify_add_to_(self):
+        if self._verified_add_to_:
+            # Already confirmed (including its full upstream ancestry) by a
+            # previous call to add_to(). Every downstream use of a node
+            # re-triggers this check, so without this memoization a deep
+            # graph gets re-walked once per use of each of its ancestors,
+            # turning a linear build into an exponential one.
+            return
         if self.state is None:
             raise RuntimeError(
                 "Graph was not produced for operator '{}': {}.".format(
@@ -783,6 +791,7 @@ class OnnxOperator:
         for i in self.inputs:
             if hasattr(i, "_verify_add_to_"):
                 i._verify_add_to_()
+        self._verified_add_to_ = True
 
     @property
     def outputs(self):

@@ -4,6 +4,7 @@
 Tests scikit-learn's polynomial features converter.
 """
 
+import time
 import unittest
 import numpy as np
 from sklearn.preprocessing import QuantileTransformer
@@ -64,6 +65,36 @@ class TestSklearnQuantileTransformer(unittest.TestCase):
             model,
             model_onnx,
             basename="SklearnQuantileTransformerNan",
+        )
+
+    def test_quantile_transformer_conversion_time_bounded(self):
+        # Regression test for an exponential-in-depth blowup in
+        # OnnxOperator._verify_add_to_: unpatched, n_quantiles=256 here took
+        # ~24s to convert (and n_quantiles=1000 took ~73s) because every
+        # add_to() call re-walked the node's entire upstream ancestry with
+        # no memoization. A fixed/memoized implementation converts this in
+        # well under a second; 10s leaves ample headroom for slow CI while
+        # still catching a reintroduction of the unbounded blowup.
+        X = np.random.RandomState(0).rand(1000, 1).astype(np.float32)
+        model = QuantileTransformer(output_distribution="uniform", n_quantiles=256).fit(
+            X
+        )
+
+        start = time.time()
+        convert_sklearn(
+            model,
+            "test",
+            [("input", FloatTensorType([None, X.shape[1]]))],
+            target_opset=TARGET_OPSET,
+        )
+        elapsed = time.time() - start
+        self.assertLess(
+            elapsed,
+            10,
+            "QuantileTransformer conversion took %.1fs, expected a few "
+            "seconds at most; this likely means the add_to() ancestry "
+            "verification is re-walking the graph without memoization "
+            "again." % elapsed,
         )
 
 

@@ -31,6 +31,7 @@ from skl2onnx.algebra.onnx_ops import (
     OnnxConstantOfShape,
     OnnxMatMul,
     OnnxSoftmax,
+    OnnxIdentity,
 )
 from test_utils import (
     dump_data_and_model,
@@ -535,6 +536,45 @@ class TestOnnxOperators(unittest.TestCase):
         )
         nn_onnx = node.to_onnx({"X": X}, target_opset=TARGET_OPSET)
         self.assertEqual(len(nn_onnx.graph.output), 1)
+
+    def test_verify_add_to_raises_for_node_never_added(self):
+        # A node on which add_to() was never called must still be reported
+        # as incomplete, memoization or not.
+        node = OnnxIdentity("X", op_version=TARGET_OPSET)
+        self.assertIsNone(node.state)
+        self.assertRaises(RuntimeError, node._verify_add_to_)
+
+    def test_verify_add_to_raises_for_incomplete_ancestry(self):
+        # Simulates a node whose own graph state was produced, but whose
+        # upstream input never had add_to() called on it: _verify_add_to_
+        # must still walk into and flag that incomplete ancestor, even
+        # though memoization skips nodes that were fully confirmed before.
+        inner = OnnxIdentity("X", op_version=TARGET_OPSET)
+        outer = OnnxIdentity(inner, output_names=["Y"], op_version=TARGET_OPSET)
+        outer.state = object()  # pretend outer's own state was built
+        self.assertIsNone(inner.state)
+        self.assertRaises(RuntimeError, outer._verify_add_to_)
+        self.assertFalse(outer._verified_add_to_)
+        self.assertFalse(inner._verified_add_to_)
+
+    def test_verify_add_to_memoizes_confirmed_ancestry(self):
+        # Once a node's full ancestry has been confirmed, a repeat call
+        # must not re-raise and must not need to re-walk it (the bug this
+        # guards against: unmemoized re-walks blow up exponentially on deep
+        # graphs built incrementally, one add_to() call per downstream use).
+        inner = OnnxIdentity("X", op_version=TARGET_OPSET)
+        inner.state = object()
+        outer = OnnxIdentity(inner, output_names=["Y"], op_version=TARGET_OPSET)
+        outer.state = object()
+
+        outer._verify_add_to_()
+        self.assertTrue(inner._verified_add_to_)
+        self.assertTrue(outer._verified_add_to_)
+
+        # Break inner's state after the fact: if the second call re-walked
+        # instead of trusting the memoized result, this would now raise.
+        inner.state = None
+        outer._verify_add_to_()
 
 
 if __name__ == "__main__":
